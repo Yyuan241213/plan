@@ -1128,21 +1128,23 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
   /* ================= 课表 ================= */
 
-  /* 一天 16 节：上午 1–8（第 8 节 12:10 下课）、下午 9–14（18:35 下课）、晚间 15–16（21:20 下课） */
-  var CLASS_PERIODS = (function () {
-    var out = [];
-    function hm(m) { return (m < 600 ? '0' : '') + Math.floor(m / 60) + ':' + (m % 60 < 10 ? '0' : '') + (m % 60); }
-    function block(from, to, count) {
-      var step = (to - from) / count;
-      for (var i = 0; i < count; i++) {
-        out.push({ start: hm(Math.round(from + step * i)), end: hm(Math.round(from + step * (i + 1))) });
-      }
-    }
-    block(8 * 60, 12 * 60 + 10, 8);
-    block(14 * 60, 18 * 60 + 35, 6);
-    block(19 * 60, 21 * 60 + 20, 2);
-    return out;
-  })();
+  /* 一天 14 节，每节 40 分钟（按学校课表 APP 的实际作息） */
+  var CLASS_PERIODS = [
+    { start: '08:00', end: '08:40' },
+    { start: '08:50', end: '09:30' },
+    { start: '09:50', end: '10:30' },
+    { start: '10:40', end: '11:20' },
+    { start: '11:30', end: '12:10' },
+    { start: '14:30', end: '15:10' },
+    { start: '15:20', end: '16:00' },
+    { start: '16:15', end: '16:55' },
+    { start: '17:05', end: '17:45' },
+    { start: '17:55', end: '18:35' },
+    { start: '19:00', end: '19:40' },
+    { start: '19:50', end: '20:30' },
+    { start: '20:40', end: '21:20' },
+    { start: '21:30', end: '22:10' }
+  ];
   var CLASS_MAX_PERIOD = CLASS_PERIODS.length;
   var WEEK_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
