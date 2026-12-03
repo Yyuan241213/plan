@@ -539,6 +539,22 @@
   }
   .tt-input:focus{border-color:#d5cfc0;}
   .tt-count{font-size:11.5px;color:var(--faint);margin-top:9px;letter-spacing:.03em;line-height:1.7;}
+  .ocr-box{margin-top:11px;border-top:1px dashed var(--line);padding-top:9px;}
+  .ocr-head{
+    width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;
+    background:none;border:0;padding:4px 0;cursor:pointer;
+    font-size:12px;color:var(--ink-soft);letter-spacing:.04em;text-align:left;
+  }
+  .ocr-head i{font-style:normal;font-size:11px;color:var(--faint);letter-spacing:.03em;}
+  .ocr-head i.ok{color:var(--accent);}
+  .ocr-body{padding-top:8px;}
+  .ocr-field{
+    display:block;width:100%;margin-bottom:6px;
+    border:1px solid var(--line);border-radius:8px;background:#faf7f1;
+    padding:7px 10px;font-size:12.5px;color:var(--ink-soft);
+    outline:none;transition:.16s;
+  }
+  .ocr-field:focus{border-color:var(--accent);background:var(--paper);}
   .tt-opt{
     display:flex;align-items:center;gap:7px;
     margin-top:11px;font-size:12px;color:var(--ink-soft);
@@ -890,11 +906,35 @@
       <div class="btn-row" style="margin-top:9px">
         <button class="pbtn primary" data-action="tt-import-text">解析粘贴内容</button>
         <button class="pbtn" data-action="tt-import-file">选择文件</button>
+        <button class="pbtn" data-action="tt-ocr">图片识图</button>
         <button class="pbtn" data-action="tt-copy-prev">照抄上一周</button>
         <button class="pbtn" data-action="tt-clear">清空本周</button>
       </div>
       <label class="tt-opt"><input type="checkbox" id="ttFill" checked><span>同时写进日计划的整点安排</span></label>
       <div class="tt-count" id="ttCount"></div>
+
+      <div class="ocr-box">
+        <button class="ocr-head" data-action="ocr-toggle" type="button">
+          <span>识图接口设置</span><i id="ocrState">未设置</i>
+        </button>
+        <div class="ocr-body" id="ocrBody" hidden>
+          <p class="panel-tip" style="margin:0 0 8px">「图片识图」要用一个能看图的模型接口，这里填一次就存在本机浏览器里，不会发给别处。</p>
+          <select id="ocrProvider" class="ocr-field">
+            <option value="dashscope">阿里云百炼 · 通义千问 VL（推荐）</option>
+            <option value="siliconflow">硅基流动 SiliconFlow</option>
+            <option value="moonshot">月之暗面 Kimi</option>
+            <option value="custom">自定义（OpenAI 兼容）</option>
+          </select>
+          <input id="ocrUrl" class="ocr-field" placeholder="接口地址（选预设会自动填）">
+          <input id="ocrModel" class="ocr-field" placeholder="模型名">
+          <input id="ocrKey" class="ocr-field" type="password" placeholder="API Key">
+          <div class="btn-row" style="margin-top:8px">
+            <button class="pbtn primary" data-action="ocr-save">保存</button>
+            <button class="pbtn" data-action="ocr-test">测一下</button>
+          </div>
+          <div class="tt-count" id="ocrInfo"></div>
+        </div>
+      </div>
     </section>
 
     <section class="panel-sec">
@@ -1192,10 +1232,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
 
   function splitCells(line) {
-    if (line.indexOf('\t') >= 0) return line.split('\t').map(function (s) { return s.trim(); });
-    if (/\s{2,}/.test(line)) return line.split(/\s{2,}/).map(function (s) { return s.trim(); });
-    if (line.indexOf(',') >= 0) return line.split(',').map(function (s) { return s.trim(); });
-    return [line.trim()];
+    var s = String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '');
+    if (s.indexOf('\t') >= 0) return s.split('\t').map(function (x) { return x.trim(); });
+    if (s.indexOf('|') >= 0) return s.split('|').map(function (x) { return x.trim(); });
+    if (/\s{2,}/.test(s)) return s.split(/\s{2,}/).map(function (x) { return x.trim(); });
+    if (s.indexOf(',') >= 0) return s.split(',').map(function (x) { return x.trim(); });
+    return [s];
   }
 
   function dayFromLabel(s) {
@@ -2516,6 +2558,272 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     }).catch(function () { toast('这个文件读不出来，也可以直接把课表粘贴进来'); });
   }
 
+  /* ================= 图片识图（调视觉模型接口） ================= */
+
+  var OCR_PRESETS = {
+    dashscope: {
+      label: '阿里云百炼 · 通义千问 VL',
+      url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+      model: 'qwen-vl-max-latest'
+    },
+    siliconflow: {
+      label: '硅基流动 SiliconFlow',
+      url: 'https://api.siliconflow.cn/v1/chat/completions',
+      model: 'Qwen/Qwen2.5-VL-72B-Instruct'
+    },
+    moonshot: {
+      label: '月之暗面 Kimi',
+      url: 'https://api.moonshot.cn/v1/chat/completions',
+      model: 'moonshot-v1-8k-vision-preview'
+    },
+    custom: { label: '自定义', url: '', model: '' }
+  };
+
+  var OCR_KEY = 'planbook.ocr';
+  var ocrBusy = false;
+
+  function loadOcrCfg() {
+    var cfg = { provider: 'dashscope', url: '', model: '', key: '' };
+    try {
+      var raw = localStorage.getItem(OCR_KEY);
+      if (raw) {
+        var o = JSON.parse(raw);
+        if (o && typeof o === 'object') {
+          cfg.provider = OCR_PRESETS[o.provider] ? o.provider : 'dashscope';
+          cfg.url = typeof o.url === 'string' ? o.url : '';
+          cfg.model = typeof o.model === 'string' ? o.model : '';
+          cfg.key = typeof o.key === 'string' ? o.key : '';
+        }
+      }
+    } catch (e) {}
+    if (!cfg.url) cfg.url = OCR_PRESETS[cfg.provider].url;
+    if (!cfg.model) cfg.model = OCR_PRESETS[cfg.provider].model;
+    return cfg;
+  }
+
+  function saveOcrCfg(showToast) {
+    var cfg = {
+      provider: (document.getElementById('ocrProvider') || {}).value || 'dashscope',
+      url: ((document.getElementById('ocrUrl') || {}).value || '').trim(),
+      model: ((document.getElementById('ocrModel') || {}).value || '').trim(),
+      key: ((document.getElementById('ocrKey') || {}).value || '').trim()
+    };
+    if (!cfg.url) cfg.url = OCR_PRESETS[cfg.provider].url;
+    if (!cfg.model) cfg.model = OCR_PRESETS[cfg.provider].model;
+    try { localStorage.setItem(OCR_KEY, JSON.stringify(cfg)); } catch (e) {}
+    renderOcrState();
+    if (showToast) toast(cfg.key ? '识图接口已保存' : '保存了，但还没填 API Key');
+    return cfg;
+  }
+
+  function renderOcrState() {
+    var cfg = loadOcrCfg();
+    var el = document.getElementById('ocrState');
+    if (el) {
+      el.textContent = cfg.key ? (OCR_PRESETS[cfg.provider].label + ' · 已配置') : '未设置';
+      el.className = cfg.key ? 'ok' : '';
+    }
+  }
+
+  function toggleOcrBox() {
+    var box = document.getElementById('ocrBody');
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) fillOcrFields();
+  }
+
+  function fillOcrFields() {
+    var cfg = loadOcrCfg();
+    var p = document.getElementById('ocrProvider');
+    var u = document.getElementById('ocrUrl');
+    var m = document.getElementById('ocrModel');
+    var k = document.getElementById('ocrKey');
+    if (p) p.value = cfg.provider;
+    if (u) u.value = cfg.url;
+    if (m) m.value = cfg.model;
+    if (k) k.value = cfg.key;
+    renderOcrState();
+  }
+
+  function ocrSetInfo(msg) {
+    var el = document.getElementById('ocrInfo');
+    if (el) el.textContent = msg || '';
+  }
+
+  function compressImage(file, maxSide) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          var w = img.width, h = img.height;
+          var scale = Math.min(1, maxSide / Math.max(w, h));
+          var cw = Math.round(w * scale), ch = Math.round(h * scale);
+          var cv = document.createElement('canvas');
+          cv.width = cw; cv.height = ch;
+          var ctx = cv.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          resolve(cv.toDataURL('image/jpeg', 0.86));
+        };
+        img.onerror = reject;
+        img.src = fr.result;
+      };
+      fr.onerror = reject;
+      fr.readAsDataURL(file);
+    });
+  }
+
+  var OCR_PROMPT = [
+    '这是一张学校的课程表截图。请把它转成纯文本表格，严格按下面的规则：',
+    '1. 第一行是表头，用制表符分开：节次	周一	周二	周三	周四	周五	周六	周日',
+    '2. 每一行第一列写节次，格式像「1-2节」「3-4节」；如果截图上能看清具体时间，写「08:00-09:30」。',
+    '3. 每门课写成「课程名@地点」，同一格有多门课用「/」隔开，没课就留空。',
+    '4. 只输出表格文本，不要解释、不要标题、不要 markdown 代码块、不要表格线。'
+  ].join('\n');
+
+  function cleanOcrText(t) {
+    var s = String(t || '').replace(/```[a-zA-Z]*/g, '').replace(/```/g, '');
+    var lines = s.split(/\r?\n/)
+      .map(function (l) { return l.replace(/^\s*\|/, '').replace(/\|\s*$/, '').trim(); })
+      .filter(function (l) { return l && !/^[\s|:\-—]+$/.test(l); });
+    var idx = -1;
+    for (var i = 0; i < lines.length; i++) {
+      var n = (lines[i].match(/周[一二三四五六日天]|星期[一二三四五六日天]/g) || []).length;
+      if (n >= 3) { idx = i; break; }
+    }
+    if (idx > 0) lines = lines.slice(idx);
+    return lines.join('\n');
+  }
+
+  function pickTimetableImage() {
+    if (ocrBusy) { toast('上一张还在识别，稍等'); return; }
+    var cfg = loadOcrCfg();
+    if (!cfg.key) {
+      var box = document.getElementById('ocrBody');
+      if (box) box.hidden = false;
+      fillOcrFields();
+      ocrSetInfo('还没有填 API Key，先在下面填一次');
+      toast('先去「识图接口设置」填一下 API Key');
+      return;
+    }
+    var input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.style.display = 'none';
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0];
+      if (f) ocrTimetableImage(f);
+      input.remove();
+    });
+    document.body.appendChild(input);
+    input.click();
+  }
+
+  function ocrTimetableImage(file) {
+    var cfg = loadOcrCfg();
+    if (ocrBusy) return;
+    ocrBusy = true;
+    var btn = document.querySelector('[data-action=tt-ocr]');
+    var old = btn ? btn.textContent : '';
+    if (btn) { btn.textContent = '识别中…'; btn.disabled = true; }
+    ocrSetInfo('正在压缩图片…');
+
+    compressImage(file, 1600).then(function (dataUrl) {
+      ocrSetInfo('已把图片发给 ' + OCR_PRESETS[cfg.provider].label + '，等它看完…');
+      var body = {
+        model: cfg.model,
+        temperature: 0,
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: OCR_PROMPT },
+            { type: 'image_url', image_url: { url: dataUrl } }
+          ]
+        }]
+      };
+      var ctl = new AbortController();
+      var timer = setTimeout(function () { ctl.abort(); }, 90000);
+      return fetch(cfg.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + cfg.key
+        },
+        body: JSON.stringify(body),
+        signal: ctl.signal
+      }).then(function (r) {
+        clearTimeout(timer);
+        return r.text().then(function (txt) {
+          if (!r.ok) {
+            var msg = '';
+            try { msg = (JSON.parse(txt).error || {}).message || ''; } catch (e) {}
+            throw new Error('接口返回 ' + r.status + (msg ? '：' + msg : ''));
+          }
+          var json = JSON.parse(txt);
+          var c = json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+          if (Array.isArray(c)) c = c.map(function (x) { return x.text || ''; }).join('');
+          if (!c) throw new Error('接口没返回内容');
+          return c;
+        });
+      }, function (e) {
+        clearTimeout(timer);
+        throw new Error(e && e.name === 'AbortError' ? '等太久了（超过 90 秒）' : '网络连不上，可能是这个接口不允许网页直接调');
+      });
+    }).then(function (text) {
+      var clean = cleanOcrText(text);
+      if (!clean || clean.split('\n').length < 2) throw new Error('认出来的内容看不懂，换张清楚点的图试试');
+      var ta = document.getElementById('ttInput');
+      if (ta) ta.value = clean;
+      ocrSetInfo('识别完成，已填进上面的框里');
+      toast('识别完成，正在解析');
+      importTimetableText();
+    }).catch(function (e) {
+      ocrSetInfo('识别失败：' + (e.message || e));
+      toast('识别失败：' + (e.message || e));
+    }).then(function () {
+      ocrBusy = false;
+      if (btn) { btn.textContent = old || '图片识图'; btn.disabled = false; }
+    });
+  }
+
+  function testOcrCfg() {
+    var cfg = saveOcrCfg(false);
+    if (!cfg.key) { ocrSetInfo('API Key 还是空的'); return; }
+    ocrSetInfo('正在试一下接口…');
+    var body = {
+      model: cfg.model,
+      temperature: 0,
+      messages: [{ role: 'user', content: '回复两个字：可用' }]
+    };
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, 30000);
+    fetch(cfg.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.key },
+      body: JSON.stringify(body),
+      signal: ctl.signal
+    }).then(function (r) {
+      clearTimeout(timer);
+      return r.text().then(function (txt) {
+        if (!r.ok) {
+          var msg = '';
+          try { msg = (JSON.parse(txt).error || {}).message || JSON.parse(txt).message || ''; } catch (e) {}
+          throw new Error('接口返回 ' + r.status + (msg ? '：' + msg : ''));
+        }
+        var j = JSON.parse(txt);
+        var c = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+        ocrSetInfo('通了：' + String(c || '').slice(0, 30));
+        toast('接口可用');
+      });
+    }).catch(function (e) {
+      clearTimeout(timer);
+      ocrSetInfo('不通：' + (e && e.name === 'AbortError' ? '超时' : (e.message || e)));
+      toast('接口没通');
+    });
+  }
+
   function copyPrevTimetable() {
     var prevWk = weekKeyOf(addDaysByWeek(cursor.week, -1));
     var src = coursesOfWeek(prevWk);
@@ -2740,6 +3048,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     document.body.style.overflow = 'hidden';
     renderSyncBox();
     updateTtCount();
+    renderOcrState();
   }
   function closePanel() {
     if (!drawer) drawer = document.getElementById('drawer');
@@ -2824,6 +3133,20 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   document.getElementById('btnPanel').addEventListener('click', openPanel);
   document.getElementById('scrim').addEventListener('click', closePanel);
 
+  (function initOcr() {
+    var sel = document.getElementById('ocrProvider');
+    if (sel) {
+      sel.addEventListener('change', function () {
+        var p = OCR_PRESETS[sel.value] || OCR_PRESETS.custom;
+        var u = document.getElementById('ocrUrl');
+        var m = document.getElementById('ocrModel');
+        if (u && p.url) u.value = p.url;
+        if (m && p.model) m.value = p.model;
+      });
+    }
+    renderOcrState();
+  })();
+
   (function initModal() {
     var yes = document.getElementById('modalYes');
     var no = document.getElementById('modalNo');
@@ -2893,6 +3216,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     }
     if (act === 'tt-clear') { clearTimetable(); return; }
     if (act === 'tt-copy-prev') { copyPrevTimetable(); return; }
+    if (act === 'tt-ocr') { pickTimetableImage(); return; }
+    if (act === 'ocr-toggle') { toggleOcrBox(); return; }
+    if (act === 'ocr-save') { saveOcrCfg(true); return; }
+    if (act === 'ocr-test') { testOcrCfg(); return; }
     if (act === 'bind-file') { bindFile(); return; }
     if (act === 'sync-now') { pullFromFile(false); return; }
     if (act === 'unbind-file') { unbindFile(); return; }
