@@ -705,6 +705,35 @@
   }
   .toast.on{opacity:1;transform:translate(-50%,0);}
 
+  /* ---------- 确认框 ---------- */
+  .modal{
+    position:fixed;inset:0;
+    background:rgba(58,54,44,.32);
+    display:flex;align-items:center;justify-content:center;
+    padding:26px;
+    z-index:95;
+    opacity:0;pointer-events:none;
+    transition:opacity .18s;
+  }
+  .modal.open{opacity:1;pointer-events:auto;}
+  .modal-card{
+    background:var(--paper);
+    border:1px solid var(--line-soft);
+    border-radius:14px;
+    padding:22px 20px 16px;
+    width:100%;max-width:340px;
+    box-shadow:0 26px 60px -22px rgba(58,48,34,.4);
+    transform:translateY(8px);
+    transition:transform .18s;
+  }
+  .modal.open .modal-card{transform:none;}
+  .modal-msg{
+    font-size:14px;line-height:1.72;color:var(--ink-soft);
+    margin:0 0 18px;letter-spacing:.01em;
+  }
+  .modal-actions{display:flex;gap:9px;justify-content:flex-end;}
+  .modal-actions .pbtn{margin:0;min-width:66px;}
+
   /* ---------- 响应式 ---------- */
   @media (max-width:720px){
     .app{padding:6px 13px 30px;}
@@ -881,6 +910,15 @@
 
 <div class="scrim" id="scrim"></div>
 <div class="toast" id="toast"></div>
+<div class="modal" id="modal">
+  <div class="modal-card">
+    <p class="modal-msg" id="modalMsg"></p>
+    <div class="modal-actions">
+      <button type="button" class="pbtn" id="modalNo">取消</button>
+      <button type="button" class="pbtn danger" id="modalYes">确定</button>
+    </div>
+  </div>
+</div>
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <input type="file" id="ttFile" class="tt-file" accept=".xls,.xlsx,.et,.csv,.txt,.tsv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain" hidden>
 
@@ -2004,6 +2042,25 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     toastTimer = setTimeout(function () { el.classList.remove('on'); }, 2600);
   }
 
+  /* ================= 确认框（不用 window.confirm，手机上会被拦） ================= */
+
+  var modalCb = null;
+  function askConfirm(msg, onYes) {
+    var m = document.getElementById('modal');
+    var t = document.getElementById('modalMsg');
+    if (!m || !t) { if (window.confirm(msg)) onYes(); return; }
+    t.textContent = msg;
+    modalCb = typeof onYes === 'function' ? onYes : null;
+    m.classList.add('open');
+  }
+  function closeModal(run) {
+    var m = document.getElementById('modal');
+    if (m) m.classList.remove('open');
+    var cb = modalCb;
+    modalCb = null;
+    if (run && cb) setTimeout(cb, 30);
+  }
+
   /* ================= 导出 ================= */
 
   function download(name, text, mime) {
@@ -2195,11 +2252,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       catch (e) { toast('这个文件读不出来，可能不是计划本的备份'); return; }
       if (!incoming) { toast('这个文件里没有计划本数据'); return; }
       if (mode === 'replace') {
-        if (!window.confirm('用这个文件覆盖现在的全部内容？覆盖后不能撤销。')) return;
-        state = incoming;
-      } else {
-        mergeInto(state, incoming);
+        askConfirm('用这个文件覆盖现在的全部内容？覆盖后不能撤销。', function () {
+          state = incoming;
+          save();
+          render();
+          closePanel();
+          toast('已覆盖导入');
+        });
+        return;
       }
+      mergeInto(state, incoming);
       save();
       render();
       closePanel();
@@ -2458,27 +2520,29 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var prevWk = weekKeyOf(addDaysByWeek(cursor.week, -1));
     var src = coursesOfWeek(prevWk);
     if (!src.length) { toast('上一周（第 ' + weekNoText(prevWk) + ' 周）没有课表可复制'); return; }
-    if (!window.confirm('把第 ' + weekNoText(prevWk) + ' 周的 ' + src.length + ' 节课复制到本周？会覆盖本周现有的课表。')) return;
-    ensure('weekly', cursor.week).courses = src.map(function (c) { return Object.assign({}, c); });
-    syncClassSlots(cursor.week);
-    state.updatedAt = Date.now();
-    save();
-    render();
-    updateTtCount();
-    toast('已从上一周复制 ' + src.length + ' 节课');
+    askConfirm('把第 ' + weekNoText(prevWk) + ' 周的 ' + src.length + ' 条课程复制到本周？会覆盖本周现有的课表。', function () {
+      ensure('weekly', cursor.week).courses = src.map(function (c) { return Object.assign({}, c); });
+      syncClassSlots(cursor.week);
+      state.updatedAt = Date.now();
+      save();
+      render();
+      updateTtCount();
+      toast('已从上一周复制 ' + src.length + ' 条课程');
+    });
   }
 
   function clearTimetable() {
     var w = ensure('weekly', cursor.week);
     if (!(w.courses || []).length) { toast('本周课表本来就是空的'); return; }
-    if (!window.confirm('清空第 ' + weekNoText(cursor.week) + ' 周的课表？日计划里的「今日课程」也会一起消失。')) return;
-    w.courses = [];
-    clearClassSlots(cursor.week);
-    state.updatedAt = Date.now();
-    save();
-    render();
-    updateTtCount();
-    toast('本周课表已清空');
+    askConfirm('清空第 ' + weekNoText(cursor.week) + ' 周的课表？日计划里的「今日课程」和已写进时间安排的课也会一起消失。', function () {
+      w.courses = [];
+      clearClassSlots(cursor.week);
+      state.updatedAt = Date.now();
+      save();
+      render();
+      updateTtCount();
+      toast('本周课表已清空');
+    });
   }
 
   function updateTtCount() {
@@ -2760,6 +2824,18 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   document.getElementById('btnPanel').addEventListener('click', openPanel);
   document.getElementById('scrim').addEventListener('click', closePanel);
 
+  (function initModal() {
+    var yes = document.getElementById('modalYes');
+    var no = document.getElementById('modalNo');
+    var box = document.getElementById('modal');
+    if (yes) yes.addEventListener('click', function () { closeModal(true); });
+    if (no) no.addEventListener('click', function () { closeModal(false); });
+    if (box) box.addEventListener('click', function (e) { if (e.target === box) closeModal(false); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && box && box.classList.contains('open')) closeModal(false);
+    });
+  })();
+
   (function initTtFill() {
     var cb = document.getElementById('ttFill');
     if (!cb) return;
@@ -2821,15 +2897,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (act === 'sync-now') { pullFromFile(false); return; }
     if (act === 'unbind-file') { unbindFile(); return; }
     if (act === 'clear-all') {
-      if (!window.confirm('清空所有日、周、月、年计划？清空前建议先导出备份。')) return;
-      state = blankState();
-      pomo = defaultPomo();
-      try { localStorage.removeItem(LS_KEY); localStorage.removeItem(POMO_KEY); } catch (err) {}
-      save();
-      render();
-      updatePomoUI();
-      closePanel();
-      toast('已清空');
+      askConfirm('清空所有日、周、月、年计划？清空前建议先导出备份。', function () {
+        state = blankState();
+        pomo = defaultPomo();
+        try { localStorage.removeItem(LS_KEY); localStorage.removeItem(POMO_KEY); } catch (err) {}
+        save();
+        render();
+        updatePomoUI();
+        closePanel();
+        toast('已清空');
+      });
       return;
     }
   });
